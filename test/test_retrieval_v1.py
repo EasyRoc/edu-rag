@@ -153,5 +153,49 @@ class VectorStoreScoreTests(unittest.TestCase):
         self.assertEqual({doc["text"] for doc in fused}, {"不同片段A", "不同片段B"})
 
 
+class SparseMetadataFilterTests(unittest.TestCase):
+    """BM25 稀疏检索必须和 Milvus 稠密检索一样遵守 subject/grade 过滤。"""
+
+    DOCS = [
+        {"id": 1, "chunk_text": "一元一次方程 移项 解法 步骤", "doc_id": "d1", "subject": "数学", "grade": "七年级", "source_file": "math7.md"},
+        {"id": 2, "chunk_text": "一元一次方程 习题 及答案", "doc_id": "d2", "subject": "数学", "grade": "", "source_file": "math_no_grade.md"},
+        {"id": 3, "chunk_text": "一元一次方程 例题 讲解", "doc_id": "d3", "subject": "数", "grade": "七年级", "source_file": "dirty_subject.md"},
+        {"id": 4, "chunk_text": "分式方程 增根 检验", "doc_id": "d4", "subject": "数学", "grade": "八年级", "source_file": "math8.md"},
+        {"id": 5, "chunk_text": "二次函数 抛物线 顶点", "doc_id": "d5", "subject": "数学", "grade": "九年级", "source_file": "math9.md"},
+        {"id": 6, "chunk_text": "浮力 阿基米德 原理", "doc_id": "d6", "subject": "物理", "grade": "八年级", "source_file": "phys8.md"},
+        {"id": 7, "chunk_text": "古诗词 鉴赏 意象", "doc_id": "d7", "subject": "语文", "grade": "七年级", "source_file": "cn7.md"},
+        {"id": 8, "chunk_text": "现在完成时 用法", "doc_id": "d8", "subject": "英语", "grade": "八年级", "source_file": "en8.md"},
+    ]
+
+    QUERY = "一元一次方程的解法步骤"
+
+    def _hybrid_ids(self, subject=None, grade=None):
+        """只验证稀疏一路：把稠密检索短路为空，结果完全由 BM25 决定。"""
+        from rank_bm25 import BM25Okapi
+
+        from core.vectorestore import K12VectorStore
+
+        store = object.__new__(K12VectorStore)
+        store.bm25_docs = [dict(doc) for doc in self.DOCS]
+        store.bm25_corpus = [store._tokenize(doc["chunk_text"]) for doc in store.bm25_docs]
+        store.bm25 = BM25Okapi(store.bm25_corpus)
+        store._dense_search = lambda query, filter_str, top_k: []
+
+        results = store.hybrid_search(self.QUERY, subject=subject, grade=grade, top_k=10)
+        return [doc["id"] for doc in results]
+
+    def test_grade_filter_excludes_chunks_with_empty_grade(self):
+        """上传时 grade 默认空串，这类切片不应通过任何年级过滤。"""
+        self.assertEqual(self._hybrid_ids(subject="数学", grade="七年级"), [1])
+
+    def test_subject_filter_requires_exact_match(self):
+        """subject 为脏值（'数'）时不能被 '数学' 的过滤条件放行。"""
+        self.assertEqual(self._hybrid_ids(subject="数学", grade=None), [1, 2])
+
+    def test_no_filter_still_returns_all_keyword_hits(self):
+        """不传过滤条件时行为不变，三个命中文档都保留。"""
+        self.assertEqual(sorted(self._hybrid_ids(subject=None, grade=None)), [1, 2, 3])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
