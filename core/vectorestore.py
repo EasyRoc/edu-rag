@@ -195,7 +195,7 @@ class K12VectorStore:
         logger.debug(f"稠密检索返回 {len(dense_results)} 条结果")
 
         # 2. 稀疏检索（本地 BM25）
-        sparse_results = self._sparse_search(query, filter_str, top_k)
+        sparse_results = self._sparse_search(query, subject=subject, grade=grade, top_k=top_k)
         logger.debug(f"稀疏检索返回 {len(sparse_results)} 条结果")
 
         # 3. RRF 融合
@@ -254,8 +254,20 @@ class K12VectorStore:
             )
         return docs
 
-    def _sparse_search(self, query: str, filter_str: str, top_k: int) -> list[dict]:
-        """本地 BM25 稀疏检索"""
+    def _sparse_search(
+            self,
+            query: str,
+            *,
+            subject: str | None = None,
+            grade: str | None = None,
+            top_k: int = 5,
+    ) -> list[dict]:
+        """本地 BM25 稀疏检索。
+
+        BM25 索引在内存里，拿不到 Milvus 的表达式过滤能力，所以过滤条件必须
+        按字段做等值比较：早期版本把拼好的 filter 字符串做子串匹配，导致
+        grade 为空串的切片（上传时 grade 默认为空）能通过任何年级过滤。
+        """
         if not self.bm25 or not self.bm25_docs:
             logger.debug("BM25 索引为空，跳过稀疏检索")
             return []
@@ -270,12 +282,11 @@ class K12VectorStore:
             if scores[idx] <= 0:
                 continue
             doc = self.bm25_docs[idx]
-            # 如果有过滤条件，简易过滤
-            if filter_str:
-                if "subject" in filter_str and doc.get("subject", "") not in filter_str:
-                    continue
-                if "grade" in filter_str and doc.get("grade", "") not in filter_str:
-                    continue
+            # 与稠密检索保持同一套过滤语义：空条件表示不过滤
+            if subject and doc.get("subject", "") != subject:
+                continue
+            if grade and doc.get("grade", "") != grade:
+                continue
             results.append({
                 "id": doc.get("id", 0),
                 "text": doc.get("chunk_text", ""),
