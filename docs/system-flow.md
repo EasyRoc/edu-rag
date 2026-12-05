@@ -222,7 +222,7 @@ MarkdownHeaderTextSplitter(
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `text` | str | 切片文本内容 |
-| `doc_id` | str | 文档 UUID，同文档各切片共享 |
+| `doc_id` | str | 文档记录 ID（documents 表主键），同文档各切片共享；按文档删除向量依赖此字段 |
 | `subject` | str | 学科（数学/语文/英语...） |
 | `grade` | str | 年级（七年级/八年级...） |
 | `chapter` | str | 章节名称 |
@@ -269,19 +269,22 @@ MarkdownHeaderTextSplitter(
 | `chunk_type` | VARCHAR(32) | 切片类型 |
 | (动态字段) | — | 支持 page、source_file、file_type 等扩展字段 |
 
-**索引**：`IVF_FLAT`，`metric_type="COSINE"`，`nlist=128`
+**索引**：`IVF_FLAT`，`metric_type="COSINE"`，`nlist=128`，检索探针 `nprobe=MILVUS_NPROBE`（默认 16）
 
 ### 1.7.3 BM25 稀疏索引
 
 每次插入/删除操作后，会全量重建 BM25 索引（`_rebuild_bm25_index()`）：
 
 ```
-1. 从 Milvus 读取所有 chunk_text
-2. 使用 bigram 分词器（中文字符滑动窗口，窗口大小=2）
+1. 从 Milvus 读取所有 chunk_text（上限 BM25_MAX_DOCS=16384，即 Milvus Lite
+   单次 query 的最大 limit；超出部分不参与稀疏检索并打 warning，
+   更大语料需改用 query_iterator 分页）
+2. 使用 jieba 搜索引擎模式分词（未安装 jieba 时回退字符二元组）
 3. 构建 BM25Okapi 索引
 ```
 
 BM25 索引存储在内存中，用于混合检索（Milvus 向量 + BM25 关键字 → RRF 融合）。
+稀疏检索按 subject/grade 元数据精确预过滤后再取 top-k，与稠密检索的标量过滤语义一致。
 
 ---
 
@@ -412,7 +415,7 @@ BM25 索引存储在内存中，用于混合检索（Milvus 向量 + BM25 关键
     │    可选过滤：subject / grade 标量过滤
     │
     └──→ Sparse 检索（BM25）
-         bigram 分词 → BM25Okapi → top-k 结果
+         jieba 分词 → subject/grade 精确预过滤 → BM25Okapi → top-k 结果
          │
          ▼
     RRF 融合（Reciprocal Rank Fusion, k=60）
