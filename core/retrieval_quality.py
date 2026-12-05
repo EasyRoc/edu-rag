@@ -294,10 +294,11 @@ def _doc_identity(doc: dict) -> str:
 
 
 def _source_matches_query(source: str, query: str) -> bool:
+    """来源标签精确匹配：merge 阶段多来源以 '; ' 拼接，切分后相等才算命中。"""
     if not source or not query:
         return False
     parts = [item.strip() for item in source.split(";") if item.strip()]
-    return query in parts or query in source
+    return query in parts
 
 
 def _score_summary(docs: list[dict]) -> tuple[list[float], float, float]:

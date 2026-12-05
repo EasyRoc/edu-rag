@@ -44,6 +44,10 @@ class Settings:
     APP_HOST: str = os.getenv("APP_HOST", "0.0.0.0")
     APP_PORT: int = int(os.getenv("APP_PORT", "8000"))
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
+    # 上传文档大小上限（MB），防止超大文件把内存打爆
+    MAX_UPLOAD_SIZE_MB: int = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
+    # CORS 允许的来源，逗号分隔；"*" 表示全部（此时不允许携带凭证）
+    CORS_ALLOW_ORIGINS: str = os.getenv("CORS_ALLOW_ORIGINS", "*")
 
     # ---------- 检索参数 ----------
     TOP_K: int = 5                # 检索返回 Top-K 结果
@@ -54,8 +58,15 @@ class Settings:
     SPARSE_WEIGHT: float = 0.3    # 稀疏检索权重
     # 稠密检索（Milvus COSINE）：返回值为余弦相似度，越大越相似；低于此值的结果丢弃。0 表示不按阈值过滤。
     DENSE_MIN_SIMILARITY: float = float(os.getenv("DENSE_MIN_SIMILARITY", "0.0"))
+    # IVF_FLAT 探针数：每次检索探测的聚类中心数，越大召回越高、速度越慢（nlist=128 时 16 为常用平衡值）
+    MILVUS_NPROBE: int = int(os.getenv("MILVUS_NPROBE", "16"))
     RETRIEVAL_CANDIDATE_TOP_K: int = int(os.getenv("RETRIEVAL_CANDIDATE_TOP_K", "20"))
     GENERATION_CONTEXT_TOP_K: int = int(os.getenv("GENERATION_CONTEXT_TOP_K", "5"))
+
+    # ---------- BM25 稀疏检索 ----------
+    # 本地 BM25 索引最多装载的切片数：受 Milvus Lite 单次 query 上限 16384 约束，
+    # 超出部分不参与稀疏检索并打 warning；更大语料需改用 query_iterator 分页
+    BM25_MAX_DOCS: int = int(os.getenv("BM25_MAX_DOCS", "16384"))
 
     # ---------- 本地重排与检索门控 ----------
     ENABLE_RERANKER: bool = os.getenv("ENABLE_RERANKER", "true").lower() in {"1", "true", "yes", "on"}

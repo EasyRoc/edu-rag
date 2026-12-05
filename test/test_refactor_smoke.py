@@ -75,7 +75,9 @@ class AppFactoryTests(unittest.TestCase):
             ),
             initialize_runtime=False,
         )
-        paths = {route.path for route in app.routes}
+        # 新版 FastAPI 把 include_router 包成 _IncludedRouter，app.routes 不再平铺全部 path；
+        # 改用 OpenAPI schema 断言路由注册，新旧版本行为一致
+        paths = set(app.openapi()["paths"])
 
         self.assertIn("/health", paths)
         self.assertIn("/api/v1/rag/ask", paths)

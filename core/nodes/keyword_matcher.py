@@ -2,7 +2,9 @@
 
 import time
 
-# 按优先级排列：越靠前的意图优先级越高，任一关键词命中即返回
+# 按优先级排列：越靠前的意图优先级越高，任一关键词命中即返回。
+# technical 必须在 educational 之前：否则「API是什么」「如何安装Python」这类
+# 含万能词（是什么/如何）的技术问题会被 educational 短路，白白进入 RAG 流程。
 KEYWORD_INTENT_MAP: list[tuple[str, list[str]]] = [
     ("greeting", [
         "你好", "您好", "hi", "hello", "hey", "嗨",
@@ -12,6 +14,11 @@ KEYWORD_INTENT_MAP: list[tuple[str, list[str]]] = [
     ("command", [
         "/help", "/exit", "/start", "/model",
         "功能列表", "命令",
+    ]),
+    ("technical", [
+        "bug", "报错", "安装失败", "部署",
+        "API", "接口", "配置", "环境变量", "依赖",
+        "异常", "崩溃", "超时",
     ]),
     ("educational", [
         "老师", "学生", "同学", "家长",
@@ -24,11 +31,6 @@ KEYWORD_INTENT_MAP: list[tuple[str, list[str]]] = [
         "学习", "教程", "如何", "什么是",
         "是什么", "等于", "多少", "为什么", "推导", "证明",
         "怎么计算", "怎么做", "怎么解", "怎么求",
-    ]),
-    ("technical", [
-        "bug", "报错", "安装失败", "部署",
-        "API", "接口", "配置", "环境变量", "依赖",
-        "异常", "崩溃", "超时",
     ]),
     ("chitchat", [
         "谢谢", "感谢", "thank", "不客气", "帮助",

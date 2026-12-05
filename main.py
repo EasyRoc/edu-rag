@@ -143,10 +143,12 @@ def create_app(
         lifespan=lifespan,
     )
 
+    # CORS 来源可配置（逗号分隔）；通配符时按 CORS 规范不允许携带凭证
+    cors_origins = [item.strip() for item in settings.CORS_ALLOW_ORIGINS.split(",") if item.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=cors_origins,
+        allow_credentials="*" not in cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )

@@ -14,7 +14,7 @@ from langgraph.graph import END, StateGraph
 
 from config import settings
 from core.nodes.chitchat import chitchat_node
-from core.nodes.generator import generate_sub_answers, llm_generate_stream, synthesize_final_answer
+from core.nodes.generator import generate_sub_answers, llm_generate_stream, synthesize_final_answer_stream
 from core.nodes.query_classifier import classify_intent_async, classify_query_with_fallback
 from core.nodes.retriever import build_retry_plan, hybrid_retrieve
 from core.reranker import CrossEncoderReranker, RerankerUnavailableError
@@ -129,6 +129,22 @@ def _should_use_two_stage_rerank(
     return complexity == "complex" and len(sub_queries) >= 2 and deep_mode_enabled
 
 
+def _match_sub_queries(source: str, sub_queries: list[str]) -> list[str]:
+    """按子问题精确匹配来源标签。
+
+    检索端给每个 doc 写入单一 source_sub_query；merge 阶段同一 chunk 被多个
+    子问题命中时以 '; ' 拼接多来源。这里切分后做精确相等匹配，杜绝
+    "子问题A ⊂ 子问题B" 的前缀包含把同一个 doc 分进多个组。
+    未命中任何子问题的来源按原样返回，避免重试新增查询的证据丢失。
+    """
+    if not source:
+        return []
+    parts = [part.strip() for part in source.split(";") if part.strip()]
+    matched = [item for item in sub_queries if item and item in parts]
+    unmatched = [part for part in parts if part not in sub_queries]
+    return matched + unmatched
+
+
 async def _two_stage_rerank(
     original_query: str,
     docs: list[dict],
@@ -143,9 +159,7 @@ async def _two_stage_rerank(
     no_source_key = "__no_source__"
     for doc in docs:
         source = str(doc.get("source_sub_query", ""))
-        matched = [item for item in sub_queries if item and item in source]
-        if not matched and source:
-            matched = [source]
+        matched = _match_sub_queries(source, sub_queries)
         if not matched:
             matched = [no_source_key]
         for key in matched:
@@ -239,8 +253,10 @@ async def generate_node(state: RAGState) -> dict:
         docs = all_docs[: settings.COMPLEX_CONTEXT_TOP_K]
         sub_docs_map = _group_docs_by_sub_query(all_docs, sub_queries)
         sub_answers = await generate_sub_answers(sub_queries, sub_docs_map)
-        full_answer = await synthesize_final_answer(state["query"], sub_answers, docs)
-        await stream_queues.emit(queue_id, full_answer)
+        # 合成阶段同样逐 token 推流，避免合成期间长时间无输出
+        async for token in synthesize_final_answer_stream(state["query"], sub_answers, docs):
+            full_answer += token
+            await stream_queues.emit(queue_id, token)
         logger.info(
             "generate_complex: sub_queries=%d, context_docs=%d, answer_chars=%d",
             len(sub_queries),
@@ -278,9 +294,7 @@ def _group_docs_by_sub_query(docs: list[dict], sub_queries: list[str]) -> dict[s
 
     for doc in docs:
         source = str(doc.get("source_sub_query", ""))
-        matched = [item for item in groups if item in source]
-        if source and source in groups and source not in matched:
-            matched.append(source)
+        matched = _match_sub_queries(source, list(groups))
         for item in matched:
             groups[item].append(doc)
 

@@ -1,5 +1,6 @@
 """文档管理服务：上传、列表、删除文档，支持文件(PDF/MD/TXT)和SQL数据导入"""
 
+import asyncio
 import os
 import uuid
 import re
@@ -115,13 +116,15 @@ class DocumentService:
             file_path=file_path,
         )
 
-        # 3. 执行 IngestPipeline
-        result = self.pipeline.process_file(
+        # 3. 执行 IngestPipeline（切片/向量化/BM25 重建是重 CPU 同步操作，放线程池避免阻塞事件循环）
+        result = await asyncio.to_thread(
+            self.pipeline.process_file,
             file_path=file_path,
             subject=subject,
             grade=grade,
             chapter=chapter,
             strategy=strategy,
+            doc_id=doc_id,
         )
         # 4. 更新文档状态
         await self._update_document_record_status(doc_id, result)
@@ -186,12 +189,14 @@ class DocumentService:
             where_clause=where_clause,
             batch_size=batch_size,
         )
-        result = self.pipeline.process_sql(
+        result = await asyncio.to_thread(
+            self.pipeline.process_sql,
             adapter=adapter,
             subject=subject,
             grade=grade,
             chapter=chapter,
             strategy=strategy,
+            doc_id=doc_id,
         )
 
         # 3. 更新文档状态
@@ -238,8 +243,8 @@ class DocumentService:
             # 删除本地文件
             self._delete_file_if_exists(doc.file_path)
 
-            # 删除向量
-            self.vector_store.delete_by_doc_id(doc_id)
+            # 删除向量（含 BM25 重建，重 CPU 同步操作放线程池）
+            await asyncio.to_thread(self.vector_store.delete_by_doc_id, doc_id)
 
             # 删除数据库记录
             await session.delete(doc)

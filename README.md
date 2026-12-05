@@ -352,6 +352,10 @@ curl -X POST http://localhost:8000/api/v1/documents/upload \
 | `SYNTHESIS_MAX_TOKENS` | `4096` | 复杂问题最终合成回答上限 |
 | `COMPLEX_CONTEXT_TOP_K` | `8` | 复杂问题最终生成使用的上下文片段数 |
 | `MAX_RETRIES` | `2` | 检索重试次数，代码限制为 `0..2` |
+| `MILVUS_NPROBE` | `16` | IVF_FLAT 探针数，越大召回越高、速度越慢 |
+| `BM25_MAX_DOCS` | `50000` | 本地 BM25 索引最多装载的切片数，超出部分不参与稀疏检索 |
+| `MAX_UPLOAD_SIZE_MB` | `50` | 上传文档大小上限 |
+| `CORS_ALLOW_ORIGINS` | `*` | CORS 允许来源，逗号分隔；`*` 时不允许携带凭证 |
 | `APP_HOST` | `0.0.0.0` | 服务监听地址 |
 | `APP_PORT` | `8000` | 服务端口 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |

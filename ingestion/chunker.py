@@ -74,6 +74,7 @@ def split_documents(
         grade: str = "",
         chapter: str = "",
         strategy: str = "recursive",
+        doc_id: str | None = None,
 ) -> list[dict]:
     """
     将加载后的 Document 列表按策略切分为切片。
@@ -84,6 +85,8 @@ def split_documents(
         grade: 年级（如 七年级）
         chapter: 章节名称
         strategy: 切分策略（recursive / semantic / markdown）
+        doc_id: 文档记录 ID；不传时自动生成（兼容旧调用）。
+                必须传 documents 表的主键，否则删除文档时无法按 doc_id 删除向量。
 
     返回:
         切片字典列表，每项包含 text, doc_id, subject, grade, chapter 等字段
@@ -96,7 +99,7 @@ def split_documents(
     else:
         chunks = _split_recursive(docs)
     # 统一封装为字典格式
-    doc_id = str(uuid.uuid4())
+    doc_id = doc_id or str(uuid.uuid4())
     result = []
     for i, chunk in enumerate(chunks):
         result.append({

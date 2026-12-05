@@ -81,7 +81,8 @@ def _trim_messages(messages: list[BaseMessage], max_tokens: int) -> list[BaseMes
     )
     return system + [last]
 
-# 系统 Prompt 模板 —— 约束 LLM 仅基于检索内容回答
+# 系统 Prompt 模板 —— 约束 LLM 仅基于检索内容回答。
+# 注意：用户问题不放进模板，由调用方以 HumanMessage 形式追加，避免重复。
 SYSTEM_PROMPT_TEMPLATE = """你是一个专业的 K12 教育助手，名叫"知学助手"。
 请根据以下提供的参考资料，回答学生的问题。
 
@@ -94,9 +95,6 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个专业的 K12 教育助手，名叫"知�
 
 ## 参考资料
 {context}
-
-## 问题
-{query}
 """
 
 SUB_ANSWER_SYSTEM = """你是一个严谨的 K12 教育助手。
@@ -189,7 +187,7 @@ async def llm_generate(query: str, context_docs: list[dict]) -> str:
     context = "\n\n".join(context_parts)
 
     messages = [
-        SystemMessage(content=SYSTEM_PROMPT_TEMPLATE.format(context=context, query=query)),
+        SystemMessage(content=SYSTEM_PROMPT_TEMPLATE.format(context=context)),
         HumanMessage(content=query),
     ]
 
@@ -253,11 +251,7 @@ async def synthesize_final_answer(
         logger.warning("未配置 LLM_API_KEY，复杂问题合成使用模拟回答")
         return _mock_answer(original_query, context_docs)
 
-    messages = [
-        SystemMessage(content=SYNTHESIS_SYSTEM),
-        HumanMessage(content=_build_synthesis_prompt(original_query, sub_answers, context_docs)),
-    ]
-    messages = _trim_messages(messages, settings.LLM_MAX_CONTEXT_TOKENS)
+    messages = _build_synthesis_messages(original_query, sub_answers, context_docs)
     try:
         llm = get_chat_model(
             temperature=0.3,
@@ -271,6 +265,47 @@ async def synthesize_final_answer(
     except Exception as exc:
         logger.error("复杂问题最终合成失败，回退普通生成: %s", exc)
         return await llm_generate(original_query, context_docs)
+
+
+async def synthesize_final_answer_stream(
+    original_query: str,
+    sub_answers: list[tuple[str, str]],
+    context_docs: list[dict],
+) -> AsyncGenerator[str, None]:
+    """流式合成最终回答：合成阶段逐 token 产出，避免长时间无输出。"""
+    if not settings.LLM_API_KEY:
+        logger.warning("未配置 LLM_API_KEY，复杂问题合成使用模拟回答")
+        yield _mock_answer(original_query, context_docs)
+        return
+
+    messages = _build_synthesis_messages(original_query, sub_answers, context_docs)
+    emitted = False
+    try:
+        llm = get_chat_model(
+            temperature=0.3,
+            max_tokens=settings.SYNTHESIS_MAX_TOKENS,
+            timeout=120.0,
+        )
+        async for chunk in llm.astream(messages):
+            if chunk.content:
+                emitted = True
+                yield chunk.content
+    except Exception as exc:
+        logger.error("复杂问题流式合成异常: %s", exc)
+        yield "\n[回答合成中断，请稍后重试]" if emitted else "抱歉，回答生成出现问题，请稍后重试。"
+
+
+def _build_synthesis_messages(
+    original_query: str,
+    sub_answers: list[tuple[str, str]],
+    context_docs: list[dict],
+) -> list[BaseMessage]:
+    """构建合成节点的消息列表（非流式与流式共用）。"""
+    messages = [
+        SystemMessage(content=SYNTHESIS_SYSTEM),
+        HumanMessage(content=_build_synthesis_prompt(original_query, sub_answers, context_docs)),
+    ]
+    return _trim_messages(messages, settings.LLM_MAX_CONTEXT_TOKENS)
 
 
 async def llm_generate_stream(
@@ -298,7 +333,7 @@ async def llm_generate_stream(
             context_parts.append(f"[{i+1}] {doc['text']}")
         context = "\n\n".join(context_parts)
         messages = [
-            SystemMessage(content=SYSTEM_PROMPT_TEMPLATE.format(context=context, query=query)),
+            SystemMessage(content=SYSTEM_PROMPT_TEMPLATE.format(context=context)),
         ]
 
     if conversation_history:
@@ -319,15 +354,17 @@ async def llm_generate_stream(
 
     logger.info(f"流式调用 LLM: model={settings.LLM_MODEL}, context_docs={len(context_docs)}")
 
+    emitted = False
     try:
         llm = get_chat_model(temperature=0.3, max_tokens=2048, timeout=120.0)
         async for chunk in llm.astream(messages):
             if chunk.content:
+                emitted = True
                 yield chunk.content
     except Exception as e:
         logger.error(f"LLM 流式调用异常: {e}")
-        yield f"\n[LLM 调用异常: {e}]"
-        yield _mock_answer(query, context_docs)
+        # 已有部分输出时只追加中断提示；失败不回放 mock 回答，避免污染 qa_records 与评估样本
+        yield "\n[回答生成中断，请稍后重试]" if emitted else "抱歉，回答生成出现问题，请稍后重试。"
 
 
 def _mock_answer(query: str, context_docs: list[dict]) -> str:

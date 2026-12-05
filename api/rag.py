@@ -1,7 +1,7 @@
 """RAG 问答接口：处理用户提问并返回回答"""
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from models.schemas import AskRequest, AskResponse
 from utils.logger import logger
 
@@ -43,7 +43,11 @@ async def ask_question(req: AskRequest, request: Request):
 
     except Exception as e:
         logger.error(f"问答处理异常: {e}")
-        return AskResponse(code=500, message=f"服务器内部错误: {str(e)}")
+        # 保持 envelope 结构的同时返回真实 HTTP 状态码，便于网关与监控感知失败
+        return JSONResponse(
+            status_code=500,
+            content=AskResponse(code=500, message=f"服务器内部错误: {str(e)}").model_dump(),
+        )
 
 
 @router.post("/ask-stream")

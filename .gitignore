@@ -55,3 +55,7 @@ htmlcov/
 # 配置文件（本地特定配置）
 config.local.py
 secrets.py
+
+# 运行时产物
+uploaded_docs/
+.milvus*.lock

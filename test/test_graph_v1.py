@@ -214,15 +214,21 @@ class GraphRoutingTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value="子问题B 的假设答案"),
             ),
             patch("core.graph.generate_sub_answers", new=AsyncMock(return_value=[("子问题A", "A答案"), ("子问题B", "B答案")])),
-            patch("core.graph.synthesize_final_answer", new=AsyncMock(return_value="综合回答")) as synthesis,
         ):
-            final_state = await graph.ainvoke(_initial_state(max_retries=1))
+            synthesis_calls = []
 
-        self.assertEqual(final_state["answer"], "综合回答")
-        self.assertEqual(final_state["retry_count"], 1)
-        self.assertEqual(final_state["sub_queries"], ["子问题A", "子问题B"])
-        self.assertEqual(final_state["retrieval_decision"]["action"], "accept")
-        synthesis.assert_awaited_once()
+            async def fake_synthesis(*args, **kwargs):
+                synthesis_calls.append(args)
+                yield "综合回答"
+
+            with patch("core.graph.synthesize_final_answer_stream", new=fake_synthesis):
+                final_state = await graph.ainvoke(_initial_state(max_retries=1))
+
+            self.assertEqual(final_state["answer"], "综合回答")
+            self.assertEqual(final_state["retry_count"], 1)
+            self.assertEqual(final_state["sub_queries"], ["子问题A", "子问题B"])
+            self.assertEqual(final_state["retrieval_decision"]["action"], "accept")
+            self.assertEqual(len(synthesis_calls), 1)
 
 
 class StreamQueueTests(unittest.IsolatedAsyncioTestCase):

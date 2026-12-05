@@ -1,6 +1,8 @@
 """文档管理接口：上传、列表、删除文档，支持文件(PDF/MD/TXT)和SQL数据导入"""
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request
+
+from config import settings
 from models.schemas import (
     DocumentUploadResponse,
     DocumentListResponse,
@@ -38,10 +40,24 @@ async def upload_document(
     if not any(file.filename.lower().endswith(ext) for ext in allowed_ext):
         raise HTTPException(status_code=400, detail=f"不支持的文件类型，仅支持: {allowed_ext}")
 
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    file_size = getattr(file, "size", None)
+    if file_size is not None and file_size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大: {file_size / 1024 / 1024:.1f}MB，上限 {settings.MAX_UPLOAD_SIZE_MB}MB",
+        )
+
     logger.info(f"上传文档: {file.filename}, subject={subject}, grade={grade}")
 
+    content = await file.read()
+    if len(content) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大: {len(content) / 1024 / 1024:.1f}MB，上限 {settings.MAX_UPLOAD_SIZE_MB}MB",
+        )
+
     try:
-        content = await file.read()
         result = await document_service.upload_and_process(
             file_content=content,
             filename=file.filename,

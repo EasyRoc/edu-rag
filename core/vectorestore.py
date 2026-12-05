@@ -1,9 +1,32 @@
+import re
+
 import numpy as np
 from pymilvus import MilvusClient, DataType
 from rank_bm25 import BM25Okapi
+
 from core.embeddings import get_embedding_model, get_embedding_dim, embed_texts, embed_query
 from utils.logger import logger
 from config import settings
+
+# 中文分词优先使用 jieba（检索效果明显优于字符二元组），未安装时回退二元组实现
+try:
+    import jieba
+
+    jieba.initialize()
+    _has_jieba = True
+except ImportError:
+    _has_jieba = False
+
+
+def _sanitize_filter_value(value: str, field: str) -> str:
+    """过滤表达式取值消毒：剔除引号与反斜杠，避免破坏 Milvus boolean 表达式。
+
+    学科/年级等合法取值不含这些字符；出现即说明输入异常，剔除并打 warning。
+    """
+    cleaned = re.sub(r"['\"\\]", "", str(value))
+    if cleaned != value:
+        logger.warning("过滤字段含非法字符，已剔除: field=%s, value=%r", field, value)
+    return cleaned
 
 
 class K12VectorStore:
@@ -96,7 +119,7 @@ class K12VectorStore:
         texts = [c["text"] for c in chunks]
         vectors = embed_texts(texts)
 
-        # 2. 准备 Milvus 数据
+        # 2. 准备 Milvus 数据（chunk_index 走 dynamic field，无需 schema 变更）
         milvus_data = []
         for i, (chunk, vec) in enumerate(zip(chunks, vectors)):
             milvus_data.append({
@@ -109,12 +132,19 @@ class K12VectorStore:
                 "knowledge_point": chunk.get("knowledge_point", ""),
                 "chunk_type": chunk.get("chunk_type", "text"),
                 "page": chunk.get("page", 0),
+                "chunk_index": chunk.get("chunk_index", i),
                 "source_file": chunk.get("source_file", ""),
                 "file_type": chunk.get("file_type", ""),
             })
-        ids = self.milvus_client.insert(collection_name=collection_name,
-                                        data=milvus_data, )
-        logger.info(f"Milvus 插入完成，共 {len(ids)} 条")
+        # MilvusClient.insert 返回 OmitZeroDict（insert_count/ids/cost），不能直接 len()
+        result = self.milvus_client.insert(collection_name=collection_name, data=milvus_data)
+        if isinstance(result, dict):
+            ids = list(result.get("ids") or [])
+            insert_count = int(result.get("insert_count", len(ids)))
+        else:
+            ids = list(result)
+            insert_count = len(ids)
+        logger.info(f"Milvus 插入完成，共 {insert_count} 条")
         # 4. 同步更新本地 BM25 索引
         self._rebuild_bm25_index()
 
@@ -127,12 +157,20 @@ class K12VectorStore:
         """
         logger.info("正在重建 BM25 索引...")
         collection_name = settings.MILVUS_COLLECTION
+        # Milvus Lite 单次 query 的 limit 上限是 16384，超出直接报错
+        max_docs = max(1, min(settings.BM25_MAX_DOCS, 16384))
+        if settings.BM25_MAX_DOCS > 16384:
+            logger.warning(
+                "BM25_MAX_DOCS=%d 超过 Milvus Lite 单次 query 上限 16384，已截断；"
+                "更大语料需改用 query_iterator 分页（见 spec 延后清单）",
+                settings.BM25_MAX_DOCS,
+            )
         try:
             result = self.milvus_client.query(
                 collection_name=collection_name,
                 filter="",
-                output_fields=["id", "chunk_text", "doc_id", "subject", "grade", "chapter", "knowledge_point", "source_file", "file_type", "page"],
-                limit=10000,
+                output_fields=["id", "chunk_text", "doc_id", "subject", "grade", "chapter", "knowledge_point", "chunk_index", "source_file", "file_type", "page"],
+                limit=max_docs,
             )
         except Exception as e:
             logger.warning(f"查询 Milvus 数据失败，BM25 索引可能为空: {e}")
@@ -140,6 +178,11 @@ class K12VectorStore:
             self.bm25_corpus = []
             self.bm25 = None
             return
+        if len(result) >= max_docs:
+            logger.warning(
+                "BM25 索引达到上限: docs=%d, BM25_MAX_DOCS=%d，超出部分不参与稀疏检索",
+                len(result), max_docs,
+            )
         if not result:
             self.bm25_docs = []
             self.bm25_corpus = []
@@ -153,9 +196,9 @@ class K12VectorStore:
 
     @staticmethod
     def _tokenize(text: str) -> list[str]:
-        """简单中文分词（按字/词切分，实际项目可使用 jieba）"""
-        # 简单实现：按空格和标点切分后，再按字符二元组切分
-        import re
+        """中文分词：优先 jieba 搜索引擎模式；未安装 jieba 时回退到字符二元组。"""
+        if _has_jieba:
+            return [token for token in jieba.cut_for_search(text) if token.strip()]
         tokens = re.findall(r"[\w]+", text)
         result = []
         for token in tokens:
@@ -181,21 +224,21 @@ class K12VectorStore:
 
         返回按相关性降序排列的文档列表，每项包含 score 和元数据。
         """
-        logger.info(f"混合检索: query='{query[:50]}', subject={subject}, grade={grade}, top_k={top_k}")
+        logger.debug(f"混合检索: query='{query[:50]}', subject={subject}, grade={grade}, top_k={top_k}")
         filters = []
         if subject:
-            filters.append(f"subject == '{subject}'")
+            filters.append(f"subject == '{_sanitize_filter_value(subject, 'subject')}'")
         if grade:
-            filters.append(f"grade == '{grade}'")
+            filters.append(f"grade == '{_sanitize_filter_value(grade, 'grade')}'")
         filter_str = " and ".join(filters) if filters else ""
-        logger.info(f"混合检索 filter_str=={filter_str}")
+        logger.debug(f"混合检索 filter_str=={filter_str}")
 
         # 1. 稠密检索（Milvus ANN）
         dense_results = self._dense_search(query, filter_str, top_k)
         logger.debug(f"稠密检索返回 {len(dense_results)} 条结果")
 
-        # 2. 稀疏检索（本地 BM25）
-        sparse_results = self._sparse_search(query, filter_str, top_k)
+        # 2. 稀疏检索（本地 BM25，按元数据精确预过滤）
+        sparse_results = self._sparse_search(query, subject=subject, grade=grade, top_k=top_k)
         logger.debug(f"稀疏检索返回 {len(sparse_results)} 条结果")
 
         # 3. RRF 融合
@@ -208,7 +251,7 @@ class K12VectorStore:
             return dense_results[:top_k]
 
         fused = self._rrf_fusion(dense_results, sparse_results, top_k)
-        logger.info(f"混合检索完成，最终返回 {len(fused)} 条结果")
+        logger.debug(f"混合检索完成，最终返回 {len(fused)} 条结果")
         return fused
 
     def _dense_search(self, query: str, filter_str: str, top_k: int) -> list[dict]:
@@ -220,8 +263,8 @@ class K12VectorStore:
             data=[query_vec],
             filter=filter_str or None,
             limit=top_k,
-            output_fields=["chunk_text", "doc_id", "subject", "grade", "chapter", "knowledge_point", "source_file", "file_type", "page"],
-            search_params={"metric_type": "COSINE", "params": {"ef": 10}},
+            output_fields=["chunk_text", "doc_id", "subject", "grade", "chapter", "knowledge_point", "chunk_index", "source_file", "file_type", "page"],
+            search_params={"metric_type": "COSINE", "params": {"nprobe": settings.MILVUS_NPROBE}},
         )
         if not results or not results[0]:
             return []
@@ -240,6 +283,7 @@ class K12VectorStore:
                 "grade": hit["entity"].get("grade", ""),
                 "chapter": hit["entity"].get("chapter", ""),
                 "knowledge_point": hit["entity"].get("knowledge_point", ""),
+                "chunk_index": hit["entity"].get("chunk_index", 0),
                 "source_file": hit["entity"].get("source_file", ""),
                 "file_type": hit["entity"].get("file_type", ""),
                 "page": hit["entity"].get("page", 0),
@@ -254,8 +298,15 @@ class K12VectorStore:
             )
         return docs
 
-    def _sparse_search(self, query: str, filter_str: str, top_k: int) -> list[dict]:
-        """本地 BM25 稀疏检索"""
+    def _sparse_search(
+            self,
+            query: str,
+            *,
+            subject: str | None = None,
+            grade: str | None = None,
+            top_k: int = 5,
+    ) -> list[dict]:
+        """本地 BM25 稀疏检索，按 subject/grade 精确预过滤。"""
         if not self.bm25 or not self.bm25_docs:
             logger.debug("BM25 索引为空，跳过稀疏检索")
             return []
@@ -263,19 +314,22 @@ class K12VectorStore:
         query_tokens = self._tokenize(query)
         scores = self.bm25.get_scores(query_tokens)
 
-        # 排序并取 top_k
-        top_indices = np.argsort(scores)[::-1][:top_k]
+        # 在索引位置层面预过滤：subject/grade 精确相等，避免对表达式字符串做子串匹配
+        if subject or grade:
+            allowed_indices = [
+                i for i, doc in enumerate(self.bm25_docs)
+                if (not subject or doc.get("subject", "") == subject)
+                and (not grade or doc.get("grade", "") == grade)
+            ]
+        else:
+            allowed_indices = range(len(self.bm25_docs))
+
+        top_indices = sorted(allowed_indices, key=lambda i: scores[i], reverse=True)[:top_k]
         results = []
         for idx in top_indices:
             if scores[idx] <= 0:
                 continue
             doc = self.bm25_docs[idx]
-            # 如果有过滤条件，简易过滤
-            if filter_str:
-                if "subject" in filter_str and doc.get("subject", "") not in filter_str:
-                    continue
-                if "grade" in filter_str and doc.get("grade", "") not in filter_str:
-                    continue
             results.append({
                 "id": doc.get("id", 0),
                 "text": doc.get("chunk_text", ""),
@@ -287,6 +341,7 @@ class K12VectorStore:
                 "grade": doc.get("grade", ""),
                 "chapter": doc.get("chapter", ""),
                 "knowledge_point": doc.get("knowledge_point", ""),
+                "chunk_index": doc.get("chunk_index", 0),
                 "source_file": doc.get("source_file", ""),
                 "file_type": doc.get("file_type", ""),
                 "page": doc.get("page", 0),
@@ -334,6 +389,8 @@ class K12VectorStore:
 
     def delete_by_doc_id(self, doc_id: str):
         """根据 doc_id 删除所有相关切片"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", str(doc_id)):
+            raise ValueError(f"doc_id 不合法: {doc_id!r}")
         collection_name = settings.MILVUS_COLLECTION
         logger.info(f"删除 doc_id={doc_id} 的切片")
         self.milvus_client.delete(

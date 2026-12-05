@@ -31,9 +31,12 @@ class IngestionPipeline:
             grade: str = "",
             chapter: str = "",
             strategy: str = "recursive",
+            doc_id: str = "",
     ) -> dict:
         """
         处理单个文件：加载 → 清洗 → 切片 → 入库
+
+        doc_id: documents 表记录 ID，写入切片元数据以便按文档删除向量。
 
         返回处理结果统计。
         """
@@ -77,6 +80,7 @@ class IngestionPipeline:
                 grade=grade,
                 chapter=chapter,
                 strategy=strategy,
+                doc_id=doc_id or None,
             )
             logger.info(f"文档切片完成: {len(chunks)} 个切片")
         except Exception as e:
@@ -106,6 +110,7 @@ class IngestionPipeline:
             grade: str = "",
             chapter: str = "",
             strategy: str = "recursive",
+            doc_id: str = "",
     ) -> dict:
         """
         处理 SQL 数据导入：连接数据库 → 流式读取 → 行转文本 → 清洗 → 切片 → 入库
@@ -116,6 +121,7 @@ class IngestionPipeline:
             grade: 年级
             chapter: 章节
             strategy: 切片策略
+            doc_id: documents 表记录 ID，写入切片元数据以便按文档删除向量
 
         返回处理结果统计。
         """
@@ -169,6 +175,7 @@ class IngestionPipeline:
                 grade=grade,
                 chapter=chapter,
                 strategy=strategy,
+                doc_id=doc_id or None,
             )
             logger.info(f"SQL 切片完成: {len(chunks)} 个切片")
         except Exception as e:
